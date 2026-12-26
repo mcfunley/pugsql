@@ -55,3 +55,7 @@ class InvalidArgumentError(AttributeError):
     Exception raised when a PugSQL statement is called with incorrect
     arguments.
     """
+
+
+class InvalidResultError(ValueError):
+    """A statement expects rows but the database returned no result set."""

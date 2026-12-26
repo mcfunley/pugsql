@@ -10,7 +10,7 @@ import sqlalchemy
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import BindParameter
 
-from .exceptions import InvalidArgumentError
+from .exceptions import InvalidArgumentError, InvalidResultError
 
 _locals = threading.local()
 
@@ -122,6 +122,9 @@ class Raw(Result):
         return "raw"
 
 
+_ROW_DIRECTIVES = {One: ":one", Many: ":many", Scalar: ":scalar"}
+
+
 class Statement(object):
     def __init__(
         self,
@@ -179,6 +182,14 @@ class Statement(object):
                 if str(e) == "'tuple' object has no attribute 'keys'":
                     self._positionalArgError()
                 raise
+
+        directive = _ROW_DIRECTIVES.get(type(self.result))
+        if directive and not r.returns_rows:
+            raise InvalidResultError(
+                f"Statement '{self.name}' specifies {directive} "
+                "but does not return rows. Use :affected for a row "
+                "count or :raw for the underlying result."
+            )
         return self.result.transform(r)
 
     def _validateMultiparams(self, params, multiparams):

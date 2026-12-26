@@ -276,3 +276,32 @@ class PugsqlTest(TestCase):
             }
             self.assertEqual(users, {"scratch1"})
             outer.rollback()
+
+
+@pytest.mark.parametrize("result", ["one", "many", "scalar"])
+def test_result_requires_rows(tmp_path, result):
+    (tmp_path / "write.sql").write_text(
+        f"-- :name create_items :{result}\nCREATE TABLE items (id INTEGER)"
+    )
+    queries = pugsql.module(str(tmp_path))
+    queries.connect("sqlite://")
+    try:
+        with pytest.raises(
+            exceptions.InvalidResultError,
+            match=rf"create_items.*:{result}.*does not return rows",
+        ):
+            queries.create_items()
+    finally:
+        queries.disconnect()
+
+
+def test_no_matching_rows_is_a_valid_result(tmp_path):
+    (tmp_path / "read.sql").write_text(
+        "-- :name find_item :one\nSELECT 1 WHERE 1 = 0"
+    )
+    queries = pugsql.module(str(tmp_path))
+    queries.connect("sqlite://")
+    try:
+        assert queries.find_item() is None
+    finally:
+        queries.disconnect()
