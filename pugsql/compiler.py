@@ -18,6 +18,77 @@ from .exceptions import NoConnectionError
 
 __pdoc__ = {}
 
+_NAME_COMMENT_RE = re.compile(r"^\s*--+\s*:name(?:\s|$)")
+
+
+def _advance_block_comment(line: str, in_block: bool) -> bool:
+    """
+    Returns whether a SQL `/* ... */` block comment remains open after `line`,
+    ignoring `--` line comments and quoted literals on that line.
+    """
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_block:
+            end = line.find("*/", i)
+            if end == -1:
+                return True
+            i = end + 2
+            in_block = False
+        elif line.startswith("--", i):
+            return False
+        elif line.startswith("/*", i):
+            i += 2
+            in_block = True
+        elif line[i] in ("'", '"'):
+            quote = line[i]
+            i += 1
+            while i < n:
+                if line[i] == quote:
+                    i += 1
+                    if i < n and line[i] == quote:
+                        i += 1
+                    else:
+                        break
+                else:
+                    i += 1
+        else:
+            i += 1
+    return in_block
+
+
+def _split_statements(pugsql: str) -> list[tuple[int, str]]:
+    """
+    Splits a PugSQL file into `(start_line, statement)` pairs, starting a new
+    statement at each `-- :name` comment after the first one outside of
+    `/* ... */` block comments.
+    """
+    lines = pugsql.splitlines()
+    if not lines:
+        return [(0, "")]
+
+    statements = []
+    start_line = 0
+    current: list[str] = []
+    seen_name = False
+    in_block = False
+
+    for lineno, line in enumerate(lines):
+        if not in_block and _NAME_COMMENT_RE.match(line):
+            if seen_name:
+                statements.append((start_line, "\n".join(current)))
+                current = [line]
+                start_line = lineno
+            else:
+                seen_name = True
+                current.append(line)
+        else:
+            current.append(line)
+        in_block = _advance_block_comment(line, in_block)
+
+    statements.append((start_line, "\n".join(current)))
+    return statements
+
 
 class Module(object):
     """
@@ -62,12 +133,11 @@ class Module(object):
                 pugsql = f.read()
 
             # handle multiple statements per file
-            statements = re.split(r"\n+(?=--+\s*:name)", pugsql)
-            statement_line = 0
-            for statement in statements:
-                s = parser.parse(statement, ctx=context.Context(sqlfile,
-                                 line=statement_line))
-                statement_line += len(statement.splitlines()) + 1
+            for statement_line, statement in _split_statements(pugsql):
+                s = parser.parse(
+                    statement,
+                    ctx=context.Context(sqlfile, line=statement_line),
+                )
 
                 if hasattr(self, s.name):
                     if s.name not in self._statements:

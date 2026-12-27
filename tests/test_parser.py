@@ -248,3 +248,167 @@ class LegalFunctionNameTest(TestCase):
     def test_uppercase(self):
         s = parser.parse("-- :name _FOO_BAR\n" "select 1")
         self.assertEqual("_FOO_BAR", s.name)
+
+
+class BlockCommentTest(TestCase):
+    def test_single_line_block_comment_before_name(self):
+        s = parser.parse(
+            "/* a comment */\n"
+            "-- :name foo :one\n"
+            "select 1;"
+        )
+        self.assertEqual("foo", s.name)
+        self.assertIsInstance(s.result, statement.One)
+        self.assertIn("/* a comment */", s.sql)
+        self.assertTrue(s.sql.endswith("select 1;"))
+
+    def test_multiline_block_comment_before_name(self):
+        s = parser.parse(
+            "/*\n"
+            "line 1\n"
+            "line 2\n"
+            "*/\n"
+            "-- :name foo :one\n"
+            "select 1;"
+        )
+        self.assertEqual("foo", s.name)
+        self.assertIsInstance(s.result, statement.One)
+        self.assertIn("/*\nline 1\nline 2\n*/", s.sql)
+
+    def test_block_and_line_comments_with_blank_lines(self):
+        s = parser.parse(
+            "/*\n"
+            "header\n"
+            "*/\n"
+            "\n"
+            "-- line comment\n"
+            "\n"
+            "-- :name greet :one\n"
+            "/*\n"
+            "inner\n"
+            "*/\n"
+            "select 'hello' as greeting;"
+        )
+        self.assertEqual("greet", s.name)
+        self.assertIsInstance(s.result, statement.One)
+        self.assertIn("/*\nheader\n*/", s.sql)
+        self.assertIn("-- line comment", s.sql)
+        self.assertIn("/*\ninner\n*/", s.sql)
+
+    def test_block_comment_between_metadata_lines(self):
+        s = parser.parse(
+            "-- :name foo\n"
+            "/* note */\n"
+            "-- :result :scalar\n"
+            "-- :doc docstring\n"
+            "select 1;"
+        )
+        self.assertEqual("foo", s.name)
+        self.assertIsInstance(s.result, statement.Scalar)
+        self.assertEqual("docstring", s.__doc__)
+        self.assertIn("/* note */", s.sql)
+
+    def test_metadata_inside_block_comment_ignored(self):
+        s = parser.parse(
+            "/*\n"
+            "-- :name fake :many\n"
+            "-- :result :affected\n"
+            "-- :doc fake doc\n"
+            "*/\n"
+            "-- :name real :one\n"
+            "select 1;"
+        )
+        self.assertEqual("real", s.name)
+        self.assertIsInstance(s.result, statement.One)
+        self.assertIsNone(s.__doc__)
+
+    def test_multiple_block_comments_on_one_line(self):
+        s = parser.parse(
+            "/* first */ /* second */\n"
+            "-- :name foo :one\n"
+            "select 1;"
+        )
+        self.assertEqual("foo", s.name)
+        self.assertIsInstance(s.result, statement.One)
+
+    def test_block_comment_with_trailing_line_comment(self):
+        s = parser.parse(
+            "/* comment */ -- trailing note\n"
+            "-- :name foo :one\n"
+            "select 1;"
+        )
+        self.assertEqual("foo", s.name)
+        self.assertIsInstance(s.result, statement.One)
+
+    def test_slash_star_slash_opens_block_comment(self):
+        s = parser.parse(
+            "/*/\n"
+            "still inside comment\n"
+            "*/\n"
+            "-- :name foo :one\n"
+            "select 1;"
+        )
+        self.assertEqual("foo", s.name)
+        self.assertIsInstance(s.result, statement.One)
+
+    def test_line_comment_containing_block_open_does_not_start_block(self):
+        s = parser.parse(
+            "-- note about /* comments\n"
+            "-- :name foo :one\n"
+            "select 1;"
+        )
+        self.assertEqual("foo", s.name)
+        self.assertIsInstance(s.result, statement.One)
+
+    def test_sql_between_block_comments_before_name_fails(self):
+        with pytest.raises(ValueError, match="Statement must have a name."):
+            parser.parse(
+                "/* first */ select 0; /* second */\n"
+                "-- :name foo :one\n"
+                "select 1;"
+            )
+
+    def test_sql_after_block_comment_before_name_fails(self):
+        with pytest.raises(ValueError, match="Statement must have a name."):
+            parser.parse(
+                "/* first */ select 0;\n"
+                "-- :name foo :one\n"
+                "select 1;"
+            )
+
+    def test_unterminated_block_comment_before_name_fails(self):
+        with pytest.raises(ValueError, match="Statement must have a name."):
+            parser.parse(
+                "/*\n"
+                "unterminated\n"
+                "-- :name foo :one\n"
+                "select 1;"
+            )
+
+    def test_block_comment_only_without_name_fails(self):
+        with pytest.raises(ValueError, match="Statement must have a name."):
+            parser.parse("/* just a comment */\nselect 1;")
+
+    def test_block_comment_inline_with_sql_after_name(self):
+        s = parser.parse(
+            "-- :name foo :one\n"
+            "/* hint */ select 1;"
+        )
+        self.assertEqual("foo", s.name)
+        self.assertTrue(s.sql.endswith("/* hint */ select 1;"))
+
+    @pytest.mark.skipif(
+        sys.version_info[:2] < (3, 10), reason="requires Python 3.10"
+    )
+    def test_block_comment_preserved_in_sql(self):
+        s = parser.parse(
+            "/* a comment */\n"
+            "-- :name foo :one\n"
+            "select 1;"
+        )
+        self.assertEqual(
+            s.sql,
+            "-- pugsql function foo in file <literal> at line 1\n"
+            "/* a comment */\n"
+            "select 1;",
+        )
