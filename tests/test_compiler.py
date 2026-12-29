@@ -1,4 +1,6 @@
+import os
 import sys
+import tempfile
 from unittest import TestCase
 
 import pytest
@@ -82,3 +84,143 @@ class ModuleTest(TestCase):
         self.assertEqual({"tests/sql/mod1", "tests/sql/mod2"}, m.sqlpaths)
         self.assertIsInstance(m.scalar, statement.Statement)
         self.assertIsInstance(m.insert, statement.Statement)
+
+
+class LeadingCommentsCompilerTest(TestCase):
+    def _load_sql(self, content):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sqlfile = os.path.join(tmpdir, "queries.sql")
+            with open(sqlfile, "w", encoding="utf-8") as f:
+                f.write(content)
+            return compiler.Module(tmpdir), sqlfile
+
+    def test_leading_block_and_line_comments_multi_statement(self):
+        content = (
+            "/*\n"
+            "file header block comment\n"
+            "*/\n"
+            "\n"
+            "-- single-line comment before first query\n"
+            "\n"
+            "-- :name greet :one\n"
+            "/*\n"
+            "comment inside query\n"
+            "*/\n"
+            "select 'hello' as greeting;\n"
+            "\n"
+            "-- :name get_user_42 :one\n"
+            "-- comment for second query\n"
+            "select 42 as user_id;\n"
+            "\n"
+            "-- :name get_user_with_id :one\n"
+            "select :id as user_id;\n"
+        )
+        m, sqlfile = self._load_sql(content)
+        m.connect("sqlite:///:memory:")
+
+        self.assertEqual({"greeting": "hello"}, m.greet())
+        self.assertEqual({"user_id": 42}, m.get_user_42())
+        self.assertEqual({"user_id": 7}, m.get_user_with_id(id=7))
+
+        if sys.version_info[:2] >= (3, 10):
+            self.assertTrue(
+                m.get_user_42.sql.startswith(
+                    '-- pugsql function get_user_42 in file "%s" at line 13\n'
+                    % sqlfile
+                )
+            )
+            self.assertTrue(
+                m.get_user_with_id.sql.startswith(
+                    '-- pugsql function get_user_with_id in file "%s" '
+                    "at line 17\n" % sqlfile
+                )
+            )
+
+    def test_leading_line_comment_single_statement(self):
+        content = (
+            "-- leading comment\n"
+            "\n"
+            "-- :name foo :scalar\n"
+            "select 1;\n"
+        )
+        m, _ = self._load_sql(content)
+        m.connect("sqlite:///:memory:")
+        self.assertEqual(1, m.foo())
+
+    def test_leading_blank_lines(self):
+        content = "\n\n-- :name foo :scalar\nselect 1;\n"
+        m, _ = self._load_sql(content)
+        m.connect("sqlite:///:memory:")
+        self.assertEqual(1, m.foo())
+
+    def test_commented_out_query_in_block_comment(self):
+        content = (
+            "/*\n"
+            "-- :name disabled_top :one\n"
+            "select 0;\n"
+            "*/\n"
+            "\n"
+            "-- :name first :scalar\n"
+            "select 1;\n"
+            "\n"
+            "/*\n"
+            "-- :name disabled_mid :one\n"
+            "select 2;\n"
+            "*/\n"
+            "\n"
+            "-- :name second :scalar\n"
+            "select 3;\n"
+        )
+        m, _ = self._load_sql(content)
+        self.assertEqual("first", m.first.name)
+        self.assertEqual("second", m.second.name)
+        self.assertFalse(hasattr(m, "disabled_top"))
+        self.assertFalse(hasattr(m, "disabled_mid"))
+
+    def test_block_comment_marker_in_string_literal(self):
+        content = (
+            "-- :name first :scalar\n"
+            "select '/*' as marker;\n"
+            "\n"
+            "-- :name second :scalar\n"
+            "select 2;\n"
+        )
+        m, _ = self._load_sql(content)
+        m.connect("sqlite:///:memory:")
+        self.assertEqual("/*", m.first())
+        self.assertEqual(2, m.second())
+
+    def test_sql_before_first_name_raises(self):
+        content = (
+            "select 0;\n"
+            "\n"
+            "-- :name foo :one\n"
+            "select 1;\n"
+        )
+        with pytest.raises(ValueError, match="Statement must have a name."):
+            self._load_sql(content)
+
+    def test_unterminated_block_comment_raises(self):
+        content = (
+            "/*\n"
+            "unterminated\n"
+            "-- :name foo :one\n"
+            "select 1;\n"
+        )
+        with pytest.raises(ValueError, match="Statement must have a name."):
+            self._load_sql(content)
+
+    def test_parser_error_line_number_with_leading_comments(self):
+        content = (
+            "/*\n"
+            "header\n"
+            "*/\n"
+            "\n"
+            "-- :name foo :invalid\n"
+            "select 1;\n"
+        )
+        with pytest.raises(
+            exceptions.ParserError,
+            match=r":5:14 - unrecognized keyword ':invalid'",
+        ):
+            self._load_sql(content)

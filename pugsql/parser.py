@@ -5,7 +5,6 @@ Code that consumes PugSQL-dialect sql strings and returns validated
 
 import re
 import sys
-from itertools import takewhile
 from typing import Optional
 
 from . import context, lexer, statement
@@ -60,16 +59,46 @@ def parse(
     )
 
 
-def _leading_comments(stream: list[lexer.Token]) -> list[lexer.Token]:
-    def is_comment(t: lexer.Token) -> bool:
-        # allow blank whitespace lines in the leading comment
-        return (
-            t.tag == "C"
-            or t.value == ""
-            or (re.match(r"^\s+$", t.value) is not None)
-        )
+def _scan_comment_line(line: str, in_block: bool) -> Optional[bool]:
+    """
+    Scans a line to check whether it contains only comments and whitespace.
+    Returns the updated `in_block` state if so, or `None` if non-comment
+    content is found.
+    """
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_block:
+            end = line.find("*/", i)
+            if end == -1:
+                return True
+            i = end + 2
+            in_block = False
+        else:
+            while i < n and line[i].isspace():
+                i += 1
+            if i >= n:
+                return False
+            if line.startswith("--", i):
+                return False
+            if line.startswith("/*", i):
+                i += 2
+                in_block = True
+            else:
+                return None
+    return in_block
 
-    return list(takewhile(is_comment, stream))
+
+def _leading_comments(stream: list[lexer.Token]) -> list[lexer.Token]:
+    leading = []
+    in_block = False
+    for t in stream:
+        next_in_block = _scan_comment_line(t.value, in_block)
+        if next_in_block is None:
+            break
+        leading.append(t)
+        in_block = next_in_block
+    return leading
 
 
 def _parse_comments(comments: list[lexer.Token]) -> dict:
@@ -80,7 +109,13 @@ def _parse_comments(comments: list[lexer.Token]) -> dict:
         "unconsumed": [],
     }
 
+    in_block = False
     for comment_token in comments:
+        if in_block or comment_token.tag != "C":
+            in_block = bool(_scan_comment_line(comment_token.value, in_block))
+            cpr["unconsumed"].append(comment_token.value)
+            continue
+
         toks = lexer.lex_comment(comment_token)
 
         if not toks:
